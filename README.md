@@ -1,24 +1,7 @@
-# pierumikki
+![pierumikki: lets only the farts from your chair microphone into a Signal call](src/assets/banner.png)
 
-Lets the farts from a microphone on your chair into a Signal call on Linux, beside your voice, and
-keeps everything else that microphone hears out.
+A service for Linux that listens to a wireless microphone on your chair and plays only the farts into your call, beside your voice and 1.3 seconds late. Google's YAMNet picks them out on your own computer, and the microphone is on only while a program, such as Signal, records the mix.
 
-A small service in Rust listens to a wireless microphone on the chair, scores the sound with
-Google's YAMNet and plays what it takes for a fart into a PipeWire mix, 1.3 seconds late, since the
-model has to hear the sound first. It all runs on your computer, and the microphone is on only
-while a program, such as Signal, records the mix.
+On recordings it let something through from 86 of 97 farts and 5 of 90 clips of speech, as [src/accuracy.md](src/accuracy.md) shows. It has not been tried with a real chair microphone or in a real call yet.
 
-How many clips of [FSD50K](https://huggingface.co/datasets/Fhrozen/FSD50k)'s evaluation set it let
-something through from, at most 10 seconds of each:
-
-| Farts | Speech | Typing | Squeaks | Laughter | Coughs | Other sounds |
-| --- | --- | --- | --- | --- | --- | --- |
-| 86 of 97 | 5 of 90 | 2 of 59 | 4 of 60 | 3 of 38 | 1 of 29 | 7 of 120 |
-
-It opens and closes the microphone and does not separate sounds, so talking over a fart is heard
-with it.
-
-[src/installing.md](src/installing.md) says what it needs and how to install, tune or remove it.
-The code is under [AGPL-3.0-or-later](LICENSE), the text under [CC BY-SA 4.0](LICENSE-PROSE) and
-the model, `src/yamnet.onnx`, under [Apache 2.0](src/LICENSE-YAMNET), converted from Google's by
-[audiomagic](https://huggingface.co/audiomagic/yamnet-onnx).
+[src/installing.md](src/installing.md) says what it needs and how to install, tune or remove it. The code is under [AGPL-3.0-or-later](LICENSE), the text under [CC BY-SA 4.0](LICENSE-PROSE) and the model under [Apache 2.0](src/LICENSE-YAMNET).
