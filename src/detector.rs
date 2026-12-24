@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Finds farts in a 16 kHz mono stream with YAMNet and marks which 10 ms frames hold one.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use tract_onnx::prelude::*;
+
+pub const RATE: usize = 16_000;
+/// 10 ms, the unit the gate opens and closes in.
+pub const FRAME: usize = RATE / 100;
+/// YAMNet scores 0.96 s at a time.
+const WINDOW: usize = 96 * FRAME;
+const HOP: usize = 24 * FRAME;
+/// How long a frame's mark can still change, so the sound must wait at least this long.
+pub const DECIDED_AFTER: usize = WINDOW + HOP;
+
+const FART: usize = 55;
+/// Classes a chair microphone hears that YAMNet can confuse with a fart: speech, squeak, creak.
+const RIVALS: [usize; 3] = [0, 355, 480];
+/// 4 s of levels, the background a sound is told apart from.
+const HISTORY: usize = 400;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tuning {
+    pub score: f32,
+    /// The fart score must also be this many times the best score among `RIVALS`.
+    pub over_rivals: f32,
+    /// Windows quieter than this RMS are never scored.
+    pub quietest: f32,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning {
+            score: 0.3,
+            over_rivals: 1.0,
+            quietest: 0.0005,
+        }
+    }
+}
+
+pub struct Detector {
+    plan: Arc<TypedRunnableModel>,
+    tuning: Tuning,
+    window: VecDeque<f32>,
+    until_hop: usize,
+    frame: Vec<f32>,
+    levels: VecDeque<f32>,
+    marks: VecDeque<bool>,
+    pub last_scores: Vec<f32>,
+}
+
+impl Detector {
+    pub fn new(tuning: Tuning) -> TractResult<Self> {
+        let mut bytes: &[u8] = include_bytes!("yamnet.onnx");
+        let plan = tract_onnx::onnx()
+            .model_for_read(&mut bytes)?
+            .with_input_fact(0, f32::fact([WINDOW]).into())?
+            .into_optimized()?
+            .into_runnable()?;
+        Ok(Detector {
+            plan,
+            tuning,
+            window: VecDeque::from(vec![0.0; WINDOW]),
+            until_hop: HOP,
+            frame: Vec::with_capacity(FRAME),
+            levels: VecDeque::new(),
+            marks: VecDeque::new(),
+            last_scores: Vec::new(),
+        })
+    }
+
+    pub fn restart(&mut self) {
+        self.window.iter_mut().for_each(|s| *s = 0.0);
+        self.until_hop = HOP;
+        self.frame.clear();
+        self.levels.clear();
+        self.marks.clear();
+    }
+
+    /// Takes the next samples. Marks come out of `take_marks` once they are final.
+    pub fn push(&mut self, samples: &[f32]) -> TractResult<()> {
+        for &s in samples {
+            self.window.pop_front();
+            self.window.push_back(s);
+            self.frame.push(s);
+            if self.frame.len() == FRAME {
+                self.levels.push_back(rms(&self.frame));
+                if self.levels.len() > HISTORY {
+                    self.levels.pop_front();
+                }
+                self.marks.push_back(false);
+                self.frame.clear();
+            }
+            self.until_hop -= 1;
+            if self.until_hop == 0 {
+                self.until_hop = HOP;
+                if self.is_fart()? {
+                    self.mark_loudest_sound();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The marks no later window can change, oldest first, one per frame.
+    pub fn take_marks(&mut self) -> Vec<bool> {
+        let settled = self.marks.len().saturating_sub(DECIDED_AFTER / FRAME);
+        self.marks.drain(..settled).collect()
+    }
+
+    fn is_fart(&mut self) -> TractResult<bool> {
+        let input = self.window.make_contiguous();
+        self.last_scores.clear();
+        if rms(input) < self.tuning.quietest {
+            return Ok(false);
+        }
+        let peak = input.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let scaled: Vec<f32> = input.iter().map(|s| s * 0.5 / peak).collect();
+        let out = self
+            .plan
+            .run(tvec!(Tensor::from_shape(&[WINDOW], &scaled)?.into()))?;
+        self.last_scores
+            .extend(out[0].to_plain_array_view::<f32>()?.iter());
+        let fart = self.last_scores[FART];
+        let rival = RIVALS
+            .iter()
+            .map(|&i| self.last_scores[i])
+            .fold(0.0, f32::max);
+        Ok(fart >= self.tuning.score && fart >= rival * self.tuning.over_rivals)
+    }
+
+    /// Marks the sound around the window's loudest frame, to where it sinks into the background.
+    fn mark_loudest_sound(&mut self) {
+        const GAP: usize = 12;
+        const LEAD: usize = 3;
+        let levels = self.levels.make_contiguous();
+        let mut sorted = levels.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let floor = sorted[sorted.len() / 10];
+        let first = levels.len().saturating_sub(WINDOW / FRAME);
+        let loudest = (first..levels.len())
+            .max_by(|&a, &b| levels[a].total_cmp(&levels[b]))
+            .unwrap();
+        let peak = levels[loudest];
+        let limit = (floor * 2.0).max(peak * 0.04).min(peak * 0.5);
+
+        let mut start = loudest;
+        for i in (0..loudest).rev() {
+            if levels[i] >= limit {
+                start = i;
+            } else if start - i > GAP {
+                break;
+            }
+        }
+        let mut end = loudest;
+        for (i, &level) in levels.iter().enumerate().skip(loudest) {
+            if level >= limit {
+                end = i;
+            } else if i - end > GAP {
+                break;
+            }
+        }
+        let start = start.saturating_sub(LEAD);
+        let end = (end + LEAD).min(levels.len() - 1);
+        // Both lists end at the newest frame, and the marks already handed out are past changing.
+        let mark_of = |i: usize| (self.marks.len() + i).saturating_sub(levels.len());
+        let (from, to) = (mark_of(start), mark_of(end));
+        self.marks.range_mut(from..=to).for_each(|m| *m = true);
+    }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_opens_nothing() {
+        let mut detector = Detector::new(Tuning::default()).unwrap();
+        let mut seed = 1u32;
+        let noise: Vec<f32> = (0..RATE * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as f32 / u32::MAX as f32 - 0.5) * 0.1
+            })
+            .collect();
+        detector.push(&noise).unwrap();
+        let marks = detector.take_marks();
+        assert_eq!(marks.len(), (noise.len() - DECIDED_AFTER) / FRAME);
+        assert!(marks.iter().all(|open| !open));
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "pierumikki"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Lets only the farts from a chair microphone into a PipeWire mix"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "pierumikki"
+path = "main.rs"
+
+[dependencies]
+pipewire = { version = "0.10.1", features = ["v0_3_77"] }
+tract-onnx = "0.23.12"
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+strip = true

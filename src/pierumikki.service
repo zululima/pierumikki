@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Farts from the chair microphone into Signal calls (Mic + Qobuz source)
+After=pipewire.service wireplumber.service qobuz-call.service
+BindsTo=pipewire.service
+
+[Service]
+ExecStart=%h/.local/bin/pierumikki
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=pipewire.service
