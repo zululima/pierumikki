@@ -19,5 +19,20 @@ So the microphone belongs on the edge of the chair or under it, not inside the c
 opens and closes the microphone and does not separate sounds, so talking over a fart is heard with
 it, 1.3 seconds late.
 
+## On a real chair microphone
+
+A Hollyland LARK A1 on the chair has heard 18 seconds of speech and 58 seconds of a game and a call,
+and nothing in them opened pierumikki. In its first real call it opened 0 times in 5.5 minutes and
+then 17 times in 75 seconds, starting half a minute after a game was started on the same computer.
+At least 5 of the 17 were no farts. What set it off is not known, and no fart has been tried yet.
+
+Sound that breaks up is one suspect. The table counts versions of 10 seconds of speech and chair
+sounds cut into pieces of 1 to 43 ms:
+
+| What happened to the pieces | Let through |
+| --- | --- |
+| Some replaced by silence | 0 of 42, since pierumikki skips such sound |
+| Every other one missing, or each played twice | 7 of 42 |
+
 The model, `src/yamnet.onnx`, is Google's YAMNet, converted by
 [audiomagic](https://huggingface.co/audiomagic/yamnet-onnx).

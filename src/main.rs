@@ -6,19 +6,20 @@ use pw::properties::{PropertiesBox, properties};
 use pw::spa::{self, pod::Pod, utils::Direction};
 use pw::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const HELP: &str = "\
-Usage: pierumikki [--mic <text>] [--into <node name>] [--while <node name>]
+Usage: pierumikki [--mic <text>] [--into <node name>] [--while <node name>] [--silent]
 
 Listens to a chair microphone and plays only the farts, 1.3 s late, into a PipeWire node.
 
   --mic <text>   the microphone whose node name or description holds this text; without it,
                  the first USB microphone that looks wireless, such as a Hollyland LARK A1
   --into <name>  where the farts go, call_mix by default
-  --while <name> the source that must be in use for the microphone to be on, call_mic
-                 (\"Call mic\") by default";
+  --while <name> a source that turns the microphone on while something records it, call_mic
+                 (\"Call mic\") by default; give it again for each further source
+  --silent       play nothing and only log what would have been let through";
 
 /// The LARK A1's receiver calls itself a Microphone, as the ALSA card name shows.
 const LIKELY_MICS: [&str; 6] = [
@@ -33,7 +34,8 @@ const LIKELY_MICS: [&str; 6] = [
 struct Options {
     mic: Option<String>,
     into: String,
-    during: String,
+    during: Vec<String>,
+    silent: bool,
 }
 
 impl Options {
@@ -41,7 +43,8 @@ impl Options {
         let mut options = Options {
             mic: None,
             into: "call_mix".into(),
-            during: "call_mic".into(),
+            during: Vec::new(),
+            silent: false,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -49,13 +52,17 @@ impl Options {
             match arg.as_str() {
                 "--mic" => options.mic = Some(plain(&value()?)),
                 "--into" => options.into = value()?,
-                "--while" => options.during = value()?,
+                "--while" => options.during.push(value()?),
+                "--silent" => options.silent = true,
                 "-h" | "--help" => {
                     println!("{HELP}");
                     std::process::exit(0);
                 }
                 _ => return Err(format!("unknown option {arg}")),
             }
+        }
+        if options.during.is_empty() {
+            options.during.push("call_mic".into());
         }
         Ok(options)
     }
@@ -75,24 +82,22 @@ fn plain(text: &str) -> String {
     text.to_lowercase().replace('_', " ")
 }
 
-/// What the registry shows of the microphone and of who records the source.
+/// What the registry shows of the microphone and of who records the sources.
 #[derive(Default)]
 struct Graph {
     mic: Option<(u32, String)>,
-    source: Option<u32>,
+    sources: HashSet<u32>,
     /// Each link's id, with the node it takes sound from.
     links: HashMap<u32, u32>,
     streams: Option<Streams>,
 }
 
 impl Graph {
-    /// Opens the microphone when a call starts and closes it when the call ends.
-    fn update(&mut self, core: &pw::core::CoreRc, gate: &Rc<RefCell<Gate>>, into: &str) {
-        let in_use = self
-            .source
-            .is_some_and(|s| self.links.values().any(|&from| from == s));
+    /// Opens the microphone when a source is first recorded and closes it when none is any more.
+    fn update(&mut self, core: &pw::core::CoreRc, gate: &Rc<RefCell<Gate>>, options: &Options) {
+        let in_use = self.links.values().any(|from| self.sources.contains(from));
         match (&self.mic, &self.streams) {
-            (Some((_, name)), None) if in_use => match connect(core, gate, name, into) {
+            (Some((_, name)), None) if in_use => match connect(core, gate, name, options) {
                 Ok(streams) => {
                     println!("microphone on");
                     self.streams = Some(streams);
@@ -164,8 +169,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     graph.links.insert(global.id, from);
                 } else if get("media.class") != "Audio/Source" {
                     return;
-                } else if get("node.name") == options.during {
-                    graph.source = Some(global.id);
+                } else if options.during.iter().any(|name| name == get("node.name")) {
+                    graph.sources.insert(global.id);
                 } else if graph.mic.is_none()
                     && options.is_the_mic(get("node.name"), get("node.description"))
                 {
@@ -178,20 +183,18 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     return;
                 }
-                graph.update(&core, &gate, &options.into);
+                graph.update(&core, &gate, &options);
             }
         })
         .global_remove(move |id| {
             let mut graph = graph.borrow_mut();
             graph.links.remove(&id);
-            if graph.source == Some(id) {
-                graph.source = None;
-            }
+            graph.sources.remove(&id);
             if graph.mic.as_ref().is_some_and(|(mic, _)| *mic == id) {
                 println!("chair microphone unplugged");
                 graph.mic = None;
             }
-            graph.update(&core, &gate, &options.into);
+            graph.update(&core, &gate, &options);
         })
         .register();
 
@@ -206,7 +209,7 @@ fn connect(
     core: &pw::core::CoreRc,
     gate: &Rc<RefCell<Gate>>,
     from: &str,
-    into: &str,
+    options: &Options,
 ) -> Result<Streams, pw::Error> {
     let input = StreamRc::new(
         core.clone(),
@@ -216,7 +219,7 @@ fn connect(
     let output = StreamRc::new(
         core.clone(),
         "pierumikki",
-        stream_props("pierumikki", "Playback", into),
+        stream_props("pierumikki", "Playback", &options.into),
     )?;
 
     let hearing = input
@@ -256,7 +259,7 @@ fn connect(
         .add_local_listener::<()>()
         .process({
             let gate = gate.clone();
-            let mut was_open = false;
+            let (mut was_open, silent) = (false, options.silent);
             move |stream, _| {
                 let Some(mut buffer) = stream.dequeue_buffer() else {
                     return;
@@ -273,6 +276,9 @@ fn connect(
                 if gate.is_open() != was_open {
                     was_open = !was_open;
                     println!("{}", if was_open { "fart: open" } else { "closed" });
+                }
+                if silent {
+                    samples.fill(0.0);
                 }
                 for (b, s) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&samples) {
                     *b = s.to_le_bytes();

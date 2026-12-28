@@ -8,7 +8,8 @@ On Arch Linux those are the packages `rust`, `clang` and `libpipewire`.
 pierumikki makes no microphone of its own. It plays into a sink whose sound comes out of a source,
 and the program in the call records that source. PipeWire's loopback module makes such a pair, and
 the names pierumikki looks for are `call_mix` for the sink and `call_mic` for the source. `--into`
-and `--while` in the service's `ExecStart` line take other names.
+and `--while` in the service's `ExecStart` line take other names, and `--while` can be given once
+for each source that turns the microphone on while something records it.
 
 ## What goes where
 
@@ -36,6 +37,14 @@ part of its name. The log names the microphone it took and each time it opened:
 ```bash
 journalctl --user -u pierumikki.service -n 30
 ```
+
+Each sound that scores as a fart gets a line with its scores and level. The sound itself is never
+saved.
+
+## Trying it without being heard
+
+With `--silent` on the `ExecStart` line it listens and logs as usual, but plays only silence into
+the call.
 
 ## Tuning
 

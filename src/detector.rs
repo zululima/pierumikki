@@ -17,6 +17,10 @@ pub const DECIDED_AFTER: usize = WINDOW + HOP;
 const FART: usize = 55;
 /// Classes a chair microphone hears that YAMNet can confuse with a fart: speech, squeak, creak.
 const RIVALS: [usize; 3] = [0, 355, 480];
+/// Exact zeros between two sounds, 0.5 to 100 ms of them, are a radio link or a driver dropping
+/// out, never a room. Talk chopped up like that scores as a fart. A longer silence is a microphone
+/// that mutes itself between sounds.
+const DROPOUT: std::ops::Range<usize> = RATE / 2000..RATE / 10;
 /// 4 s of levels, the background a sound is told apart from.
 const HISTORY: usize = 400;
 
@@ -47,6 +51,10 @@ pub struct Detector {
     frame: Vec<f32>,
     levels: VecDeque<f32>,
     marks: VecDeque<bool>,
+    zeros_in_a_row: usize,
+    since_dropout: usize,
+    was_fart: bool,
+    notes: Vec<String>,
     pub last_scores: Vec<f32>,
 }
 
@@ -66,6 +74,10 @@ impl Detector {
             frame: Vec::with_capacity(FRAME),
             levels: VecDeque::new(),
             marks: VecDeque::new(),
+            zeros_in_a_row: 0,
+            since_dropout: WINDOW,
+            was_fart: false,
+            notes: Vec::new(),
             last_scores: Vec::new(),
         })
     }
@@ -76,6 +88,9 @@ impl Detector {
         self.frame.clear();
         self.levels.clear();
         self.marks.clear();
+        self.zeros_in_a_row = 0;
+        self.since_dropout = WINDOW;
+        self.was_fart = false;
     }
 
     /// Takes the next samples. Marks come out of `take_marks` once they are final.
@@ -83,6 +98,7 @@ impl Detector {
         for &s in samples {
             self.window.pop_front();
             self.window.push_back(s);
+            self.watch_for_dropouts(s);
             self.frame.push(s);
             if self.frame.len() == FRAME {
                 self.levels.push_back(rms(&self.frame));
@@ -95,7 +111,12 @@ impl Detector {
             self.until_hop -= 1;
             if self.until_hop == 0 {
                 self.until_hop = HOP;
-                if self.is_fart()? {
+                let is_fart = self.is_fart()?;
+                if is_fart && !self.was_fart {
+                    self.note_scores();
+                }
+                self.was_fart = is_fart;
+                if is_fart && self.since_dropout >= WINDOW {
                     self.mark_loudest_sound();
                 }
             }
@@ -107,6 +128,44 @@ impl Detector {
     pub fn take_marks(&mut self) -> Vec<bool> {
         let settled = self.marks.len().saturating_sub(DECIDED_AFTER / FRAME);
         self.marks.drain(..settled).collect()
+    }
+
+    /// What each sound that scored as a fart looked like to the model, for the log.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    fn watch_for_dropouts(&mut self, sample: f32) {
+        self.since_dropout = self.since_dropout.saturating_add(1);
+        if sample == 0.0 {
+            self.zeros_in_a_row += 1;
+            return;
+        }
+        if DROPOUT.contains(&self.zeros_in_a_row) {
+            self.since_dropout = 0;
+        }
+        self.zeros_in_a_row = 0;
+    }
+
+    fn note_scores(&mut self) {
+        let level = 20.0 * rms(self.window.make_contiguous()).log10();
+        let score = |i: usize| self.last_scores[i];
+        let next = (0..self.last_scores.len())
+            .filter(|&i| i != FART)
+            .max_by(|&a, &b| score(a).total_cmp(&score(b)))
+            .unwrap_or_default();
+        let verdict = if self.since_dropout < WINDOW {
+            "skipped, the sound drops out"
+        } else {
+            "sounds like a fart"
+        };
+        let [speech, squeak, creak] = RIVALS.map(score);
+        self.notes.push(format!(
+            "{verdict}: fart {:.2}, speech {speech:.2}, squeak {squeak:.2}, creak {creak:.2}, \
+             best other class {next} at {:.2}, {level:.0} dBFS",
+            score(FART),
+            score(next),
+        ));
     }
 
     fn is_fart(&mut self) -> TractResult<bool> {
@@ -177,6 +236,20 @@ fn rms(samples: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_runs_of_zeros_are_dropouts_and_silence_is_not() {
+        let after_a_gap_of = |zeros: usize| {
+            let mut detector = Detector::new(Tuning::default()).unwrap();
+            for s in [vec![0.1; 100], vec![0.0; zeros], vec![0.1; 100]].concat() {
+                detector.watch_for_dropouts(s);
+            }
+            detector.since_dropout < WINDOW
+        };
+        assert!(!after_a_gap_of(1));
+        assert!(after_a_gap_of(RATE / 200));
+        assert!(!after_a_gap_of(RATE / 2));
+    }
 
     #[test]
     fn noise_opens_nothing() {

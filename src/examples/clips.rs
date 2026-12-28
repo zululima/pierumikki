@@ -25,8 +25,12 @@ fn main() {
         let mut x = vec![0.0; 32000];
         x.extend(clip);
         x.resize(x.len() + 32000, 0.0);
-        for s in &mut x {
+        let clip = 32000..x.len() - 32000;
+        for (i, s) in x.iter_mut().enumerate() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            if clip.contains(&i) && *s == 0.0 {
+                continue;
+            }
             *s += (seed as f32 / u32::MAX as f32 - 0.5) * 0.001;
         }
         let mut d = Detector::new(t).unwrap();

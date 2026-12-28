@@ -47,6 +47,9 @@ impl Gate {
                     }
                     Work::Samples(s) => {
                         detector.push(&down.push(&s)).expect("YAMNet failed");
+                        for note in detector.take_notes() {
+                            println!("{note}");
+                        }
                         let marks = detector.take_marks();
                         if !marks.is_empty() && done.send((run, marks)).is_err() {
                             return;
