@@ -7,8 +7,8 @@ On Arch Linux those are the packages `rust`, `clang` and `libpipewire`.
 
 pierumikki makes no microphone of its own. It plays into a sink whose sound comes out of a source,
 and the program in the call records that source. PipeWire's loopback module makes such a pair, and
-the names pierumikki looks for are `qobuz_call_mix` for the sink and `qobuz_call_mic` for the
-source. `--into` and `--while` in the service's `ExecStart` line take other names.
+the names pierumikki looks for are `call_mix` for the sink and `call_mic` for the source. `--into`
+and `--while` in the service's `ExecStart` line take other names.
 
 ## What goes where
 

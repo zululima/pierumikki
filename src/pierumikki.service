@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [Unit]
-Description=Farts from the chair microphone into Signal calls (Mic + Qobuz source)
-After=pipewire.service wireplumber.service qobuz-call.service
+Description=Farts from the chair microphone into Signal calls (Call mic source)
+After=pipewire.service wireplumber.service call-audio.service
 BindsTo=pipewire.service
 
 [Service]

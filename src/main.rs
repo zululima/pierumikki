@@ -16,9 +16,9 @@ Listens to a chair microphone and plays only the farts, 1.3 s late, into a PipeW
 
   --mic <text>   the microphone whose node name or description holds this text; without it,
                  the first USB microphone that looks wireless, such as a Hollyland LARK A1
-  --into <name>  where the farts go, qobuz_call_mix by default
-  --while <name> the source that must be in use for the microphone to be on, qobuz_call_mic
-                 (\"Mic + Qobuz\") by default";
+  --into <name>  where the farts go, call_mix by default
+  --while <name> the source that must be in use for the microphone to be on, call_mic
+                 (\"Call mic\") by default";
 
 /// The LARK A1's receiver calls itself a Microphone, as the ALSA card name shows.
 const LIKELY_MICS: [&str; 6] = [
@@ -40,8 +40,8 @@ impl Options {
     fn read() -> Result<Self, String> {
         let mut options = Options {
             mic: None,
-            into: "qobuz_call_mix".into(),
-            during: "qobuz_call_mic".into(),
+            into: "call_mix".into(),
+            during: "call_mic".into(),
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
