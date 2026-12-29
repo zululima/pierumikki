@@ -12,7 +12,7 @@ use std::rc::Rc;
 const HELP: &str = "\
 Usage: pierumikki [--mic <text>] [--into <node name>] [--while <node name>] [--silent]
 
-Listens to a chair microphone and plays only the farts, 1.3 s late, into a PipeWire node.
+Listens to a chair microphone and plays only the farts, 1.4 s late, into a PipeWire node.
 
   --mic <text>   the microphone whose node name or description holds this text; without it,
                  the first USB microphone that looks wireless, such as a Hollyland LARK A1
@@ -309,10 +309,10 @@ fn stream_props(name: &str, category: &str, target: &str) -> PropertiesBox {
         "media.category" => category,
         "media.name" => "Farts from the chair",
         "node.description" => "Farts from the chair",
-        "node.group" => "pierumikki",
-        "node.link-group" => "pierumikki",
+        // No group for the two ends: PipeWire 1.6 can restart a microphone every few milliseconds
+        // when it follows another sound card's clock, so this one keeps its own.
+        // https://gitlab.freedesktop.org/pipewire/pipewire/-/issues/5534
         "node.latency" => "1024/48000",
-        "node.passive" => "true",
         "target.object" => target,
         // Never the speakers or another microphone when the target is missing.
         "node.dont-fallback" => "true",

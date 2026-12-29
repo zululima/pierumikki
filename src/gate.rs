@@ -10,6 +10,9 @@ const DOWN: usize = RATE / MODEL_RATE;
 const OUT_FRAME: u64 = (FRAME * DOWN) as u64;
 /// The detector's own wait plus 100 ms for its work and for the audio buffers.
 const DELAY: u64 = (DECIDED_AFTER * DOWN + RATE / 10) as u64;
+/// Sound kept between the two ends, 85 ms. The microphone runs on its own clock, so its buffers
+/// arrive at other moments than the call asks for them, and the two slowly drift apart.
+const CUSHION: u64 = 4096;
 const FADE: f32 = 1.0 / (RATE as f32 * 0.01);
 
 enum Work {
@@ -26,6 +29,8 @@ pub struct Gate {
     marks: VecDeque<bool>,
     first_mark: u64,
     gain: f32,
+    /// Waiting for the cushion to fill.
+    filling: bool,
     run: u32,
     work: Sender<Work>,
     decided: Receiver<(u32, Vec<bool>)>,
@@ -65,6 +70,7 @@ impl Gate {
             marks: VecDeque::new(),
             first_mark: 0,
             gain: 0.0,
+            filling: true,
             run: 0,
             work,
             decided,
@@ -75,6 +81,7 @@ impl Gate {
         self.held.clear();
         self.marks.clear();
         (self.heard, self.next, self.first_mark, self.gain) = (0, 0, 0, 0.0);
+        self.filling = true;
         self.run += 1;
         self.work
             .send(Work::Restart(self.run))
@@ -101,10 +108,19 @@ impl Gate {
             }
         }
         let due = (self.heard + 1).saturating_sub(DELAY);
-        let late = due.saturating_sub(self.next + out.len() as u64);
-        if late > RATE as u64 / 20 && self.gain == 0.0 {
-            self.next += late;
-            self.held.drain(..late as usize);
+        let ready = due.saturating_sub(self.next);
+        // The drift is made up for only while nothing plays.
+        if self.gain == 0.0 {
+            if ready > 2 * CUSHION {
+                let late = ready - CUSHION;
+                self.next += late;
+                self.held.drain(..late as usize);
+            }
+            self.filling = ready < if self.filling { CUSHION } else { CUSHION / 4 };
+            if self.filling {
+                out.fill(0.0);
+                return;
+            }
         }
         for o in out {
             if self.next >= due {
@@ -186,6 +202,47 @@ mod tests {
         let out = Downsampler::new().push(&tone);
         assert_eq!(out.len(), MODEL_RATE);
         out[1000..].iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    /// Runs the two ends for five minutes on clocks `drift` apart, with a second of sound let
+    /// through every ten, and counts the silent samples inside those seconds.
+    fn gaps_when_the_clocks_differ_by(drift: f64) -> usize {
+        // Quieter than anything the detector scores.
+        const SOUND: f32 = 0.0001;
+        let mut gate = Gate::new(Detector::new(Default::default()).unwrap());
+        // The marks set here stand, not the detector's.
+        gate.run = 1;
+        gate.marks = (0..30_000).map(|frame| frame % 1000 >= 900).collect();
+        let (mut arrived, mut gaps, mut played, mut silent) = (0.0, 0, 0, RATE);
+        let mut out = [0.0; 512];
+        for _ in 0..300 * RATE / out.len() {
+            arrived += out.len() as f64 * (1.0 + drift);
+            if arrived >= 1024.0 {
+                arrived -= 1024.0;
+                gate.hear(vec![SOUND; 1024]);
+            }
+            gate.play(&mut out);
+            for s in out {
+                if s == 0.0 {
+                    silent += 1;
+                    continue;
+                }
+                // A longer silence lies between two of the seconds.
+                if silent < RATE {
+                    gaps += silent;
+                }
+                (silent, played) = (0, played + 1);
+            }
+        }
+        assert!(played > 25 * RATE, "played only {played} samples");
+        gaps
+    }
+
+    #[test]
+    fn plays_without_gaps_though_the_microphone_has_its_own_clock() {
+        for drift in [0.0, 0.0003, -0.0003] {
+            assert_eq!(gaps_when_the_clocks_differ_by(drift), 0, "drift {drift}");
+        }
     }
 
     #[test]
