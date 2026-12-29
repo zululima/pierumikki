@@ -48,7 +48,7 @@ the call.
 
 ## Tuning
 
-`Tuning` in `src/detector.rs` holds the score a fart needs. `src/examples/clips.rs` runs the
+`Tuning` in `src/detector.rs` holds the score a fart needs and how loud it has to be. `src/examples/clips.rs` runs the
 detector over recordings, raw 32-bit float at 16 kHz in mono, and prints what it would let through.
 
 ## Removing it

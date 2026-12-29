@@ -23,6 +23,12 @@ const RIVALS: [usize; 3] = [0, 355, 480];
 const DROPOUT: std::ops::Range<usize> = RATE / 2000..RATE / 10;
 /// 4 s of levels, the background a sound is told apart from.
 const HISTORY: usize = 400;
+/// A sound may sink into the background for this many frames and still be the same sound.
+const GAP: usize = 12;
+/// Frames let through on each side of a sound.
+const LEAD: usize = 3;
+/// The most frames a sound is followed after the last window that scored as a fart.
+const LONGEST_TAIL: usize = 200;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
@@ -38,9 +44,18 @@ impl Default for Tuning {
         Tuning {
             score: 0.3,
             over_rivals: 1.0,
-            quietest: 0.0005,
+            quietest: 0.01,
         }
     }
+}
+
+/// A sound that scored as a fart and has not ended yet.
+struct Tail {
+    /// Frames quieter than this are background.
+    limit: f32,
+    /// Background frames since the sound was last heard.
+    quiet: usize,
+    left: usize,
 }
 
 pub struct Detector {
@@ -51,6 +66,7 @@ pub struct Detector {
     frame: Vec<f32>,
     levels: VecDeque<f32>,
     marks: VecDeque<bool>,
+    tail: Option<Tail>,
     zeros_in_a_row: usize,
     since_dropout: usize,
     was_fart: bool,
@@ -74,6 +90,7 @@ impl Detector {
             frame: Vec::with_capacity(FRAME),
             levels: VecDeque::new(),
             marks: VecDeque::new(),
+            tail: None,
             zeros_in_a_row: 0,
             since_dropout: WINDOW,
             was_fart: false,
@@ -88,6 +105,7 @@ impl Detector {
         self.frame.clear();
         self.levels.clear();
         self.marks.clear();
+        self.tail = None;
         self.zeros_in_a_row = 0;
         self.since_dropout = WINDOW;
         self.was_fart = false;
@@ -101,11 +119,7 @@ impl Detector {
             self.watch_for_dropouts(s);
             self.frame.push(s);
             if self.frame.len() == FRAME {
-                self.levels.push_back(rms(&self.frame));
-                if self.levels.len() > HISTORY {
-                    self.levels.pop_front();
-                }
-                self.marks.push_back(false);
+                self.add_frame(rms(&self.frame));
                 self.frame.clear();
             }
             self.until_hop -= 1;
@@ -118,10 +132,36 @@ impl Detector {
                 self.was_fart = is_fart;
                 if is_fart && self.since_dropout >= WINDOW {
                     self.mark_loudest_sound();
+                } else if self.is_a_rival() {
+                    self.tail = None;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Marks the new frame too while a sound that scored as a fart goes on, since its end alone
+    /// may not score.
+    fn add_frame(&mut self, level: f32) {
+        self.levels.push_back(level);
+        if self.levels.len() > HISTORY {
+            self.levels.pop_front();
+        }
+        self.marks.push_back(false);
+        let Some(tail) = &mut self.tail else { return };
+        if level >= tail.limit {
+            let from = self.marks.len().saturating_sub(tail.quiet + 1);
+            self.marks.range_mut(from..).for_each(|m| *m = true);
+            tail.quiet = 0;
+        } else {
+            tail.quiet += 1;
+            let newest = self.marks.len() - 1;
+            self.marks[newest] = tail.quiet <= LEAD;
+        }
+        tail.left -= 1;
+        if tail.quiet > GAP || tail.left == 0 {
+            self.tail = None;
+        }
     }
 
     /// The marks no later window can change, oldest first, one per frame.
@@ -189,10 +229,17 @@ impl Detector {
         Ok(fart >= self.tuning.score && fart >= rival * self.tuning.over_rivals)
     }
 
-    /// Marks the sound around the window's loudest frame, to where it sinks into the background.
+    /// Whether the last window sounds more like speech, a squeak or a creak than a fart.
+    fn is_a_rival(&self) -> bool {
+        let score = |i: usize| self.last_scores.get(i).copied().unwrap_or(0.0);
+        RIVALS
+            .iter()
+            .any(|&i| score(i) >= self.tuning.score && score(i) > score(FART))
+    }
+
+    /// Marks the sound around the window's loudest frame, to where it sinks into the background,
+    /// and follows it on when it has not sunk yet.
     fn mark_loudest_sound(&mut self) {
-        const GAP: usize = 12;
-        const LEAD: usize = 3;
         let levels = self.levels.make_contiguous();
         let mut sorted = levels.to_vec();
         sorted.sort_by(f32::total_cmp);
@@ -220,6 +267,12 @@ impl Detector {
                 break;
             }
         }
+        let quiet = levels.len() - 1 - end;
+        self.tail = (quiet <= GAP).then_some(Tail {
+            limit,
+            quiet,
+            left: LONGEST_TAIL,
+        });
         let start = start.saturating_sub(LEAD);
         let end = (end + LEAD).min(levels.len() - 1);
         // Both lists end at the newest frame, and the marks already handed out are past changing.
@@ -249,6 +302,30 @@ mod tests {
         assert!(!after_a_gap_of(1));
         assert!(after_a_gap_of(RATE / 200));
         assert!(!after_a_gap_of(RATE / 2));
+    }
+
+    /// How many frames are marked when a sound of these (level, frames) follows a scored window.
+    fn marked_after_a_fart(sounds: &[(f32, usize)]) -> usize {
+        let mut detector = Detector::new(Tuning::default()).unwrap();
+        detector.tail = Some(Tail {
+            limit: 0.1,
+            quiet: 0,
+            left: LONGEST_TAIL,
+        });
+        for &(level, frames) in sounds {
+            (0..frames).for_each(|_| detector.add_frame(level));
+        }
+        detector.marks.iter().filter(|&&m| m).count()
+    }
+
+    #[test]
+    fn a_fart_is_marked_until_it_sinks_into_the_background() {
+        assert_eq!(marked_after_a_fart(&[(0.5, 50), (0.0, 50)]), 50 + LEAD);
+        let with_a_gap = [(0.5, 5), (0.0, GAP), (0.5, 5)];
+        assert_eq!(marked_after_a_fart(&with_a_gap), 10 + GAP);
+        let after_a_pause = [(0.5, 5), (0.0, GAP + 1), (0.5, 5)];
+        assert_eq!(marked_after_a_fart(&after_a_pause), 5 + LEAD);
+        assert_eq!(marked_after_a_fart(&[(0.5, 1000)]), LONGEST_TAIL);
     }
 
     #[test]
