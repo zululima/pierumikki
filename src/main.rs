@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use pierumikki::detector::{Detector, Tuning};
 use pierumikki::gate::{Gate, RATE};
+use pierumikki::memory::Memory;
 use pipewire as pw;
+use pw::loop_::Signal;
 use pw::properties::{PropertiesBox, properties};
 use pw::spa::{self, pod::Pod, utils::Direction};
 use pw::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const HELP: &str = "\
 Usage: pierumikki [--mic <text>] [--into <node name>] [--while <node name>] [--silent]
+                  [--keep <folder>]
 
 Listens to a chair microphone and plays only the farts, 1.4 s late, into a PipeWire node.
 
@@ -19,7 +22,9 @@ Listens to a chair microphone and plays only the farts, 1.4 s late, into a PipeW
   --into <name>  where the farts go, call_mix by default
   --while <name> a source that turns the microphone on while something records it, call_mic
                  (\"Call mic\") by default; give it again for each further source
-  --silent       play nothing and only log what would have been let through";
+  --silent       play nothing and only log what would have been let through
+  --keep <folder> hold the microphone's last 2 minutes in memory, and write them to this folder
+                 with their scores at each SIGUSR1, never otherwise";
 
 /// The LARK A1's receiver calls itself a Microphone, as the ALSA card name shows.
 const LIKELY_MICS: [&str; 6] = [
@@ -36,6 +41,7 @@ struct Options {
     into: String,
     during: Vec<String>,
     silent: bool,
+    keep: Option<String>,
 }
 
 impl Options {
@@ -45,6 +51,7 @@ impl Options {
             into: "call_mix".into(),
             during: Vec::new(),
             silent: false,
+            keep: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -54,6 +61,7 @@ impl Options {
                 "--into" => options.into = value()?,
                 "--while" => options.during.push(value()?),
                 "--silent" => options.silent = true,
+                "--keep" => options.keep = Some(value()?),
                 "-h" | "--help" => {
                     println!("{HELP}");
                     std::process::exit(0);
@@ -107,6 +115,8 @@ impl Graph {
             (mic, Some(_)) if mic.is_none() || !in_use => {
                 println!("microphone off");
                 self.streams = None;
+                // So nothing it heard stays in memory.
+                gate.borrow_mut().restart();
             }
             _ => {}
         }
@@ -131,11 +141,28 @@ fn main() {
 }
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
-    let detector = Detector::new(Tuning::default())?;
-    let gate = Rc::new(RefCell::new(Gate::new(detector)));
-
     pw::init();
     let main_loop = pw::main_loop::MainLoopRc::new(None)?;
+    // This blocks the signal in the one thread there is, and each later thread inherits that. A
+    // thread that did not block it would end the program.
+    let to_save: Rc<OnceCell<Rc<RefCell<Gate>>>> = Rc::default();
+    let _signal = main_loop.loop_().add_signal_local(Signal::USR1, {
+        let to_save = to_save.clone();
+        move || {
+            if let Some(gate) = to_save.get() {
+                gate.borrow().save();
+            }
+        }
+    });
+
+    let detector = Detector::new(Tuning::default())?;
+    let memory = options
+        .keep
+        .as_ref()
+        .map(|folder| Memory::new(folder.into()));
+    let gate = Rc::new(RefCell::new(Gate::new(detector, memory)));
+    let _ = to_save.set(gate.clone());
+
     let context = pw::context::ContextRc::new(&main_loop, None)?;
     let core = context.connect_rc(None)?;
     let registry = core.get_registry_rc()?;

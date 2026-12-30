@@ -9,17 +9,17 @@ pub const RATE: usize = 16_000;
 /// 10 ms, the unit the gate opens and closes in.
 pub const FRAME: usize = RATE / 100;
 /// YAMNet scores 0.96 s at a time.
-const WINDOW: usize = 96 * FRAME;
-const HOP: usize = 24 * FRAME;
+pub const WINDOW: usize = 96 * FRAME;
+pub const HOP: usize = 24 * FRAME;
 /// How long a frame's mark can still change, so the sound must wait at least this long.
 pub const DECIDED_AFTER: usize = WINDOW + HOP;
 
-const FART: usize = 55;
+pub const FART: usize = 55;
 /// Classes a chair microphone hears that YAMNet can confuse with a fart: speech, squeak, creak.
-const RIVALS: [usize; 3] = [0, 355, 480];
+pub const RIVALS: [usize; 3] = [0, 355, 480];
 /// Cough and throat clearing. The end of a cough can score as a clear fart with no cough in it, so
 /// one keeps new sounds out for a window's length after it.
-const COUGHS: [usize; 2] = [42, 43];
+pub const COUGHS: [usize; 2] = [42, 43];
 const COUGH_SCORE: f32 = 0.2;
 const COUGH_HOPS: usize = WINDOW / HOP;
 /// Exact zeros between two sounds, 0.5 to 100 ms of them, are a radio link or a driver dropping
@@ -306,7 +306,7 @@ impl Detector {
     }
 }
 
-fn rms(samples: &[f32]) -> f32 {
+pub fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
 

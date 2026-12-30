@@ -39,7 +39,21 @@ journalctl --user -u pierumikki.service -n 30
 ```
 
 Each sound that scores as a fart gets a line with its scores and level. The sound itself is never
-saved.
+saved, unless you ask for it as the next part says.
+
+## Saving a fart it missed
+
+With `--keep <folder>` on the `ExecStart` line it holds the microphone's last 2 minutes in memory and
+writes them to that folder only when it gets the signal `SIGUSR1`:
+
+```bash
+systemctl --user kill --signal=SIGUSR1 --kill-whom=main pierumikki.service
+```
+
+The `.wav` file, named by the time in Unix seconds, holds everything the microphone heard, talk
+included, and only your user can read it. The `.tsv` file beside it has the level and scores of each
+quarter second, those of the sounds that were too quiet to be scored live too. Nothing is kept from
+before the microphone last turned on. Without `--keep` the signal saves nothing.
 
 ## Trying it without being heard
 

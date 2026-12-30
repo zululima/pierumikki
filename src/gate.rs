@@ -2,6 +2,7 @@
 //! Holds the microphone back until the detector has decided, then plays only the marked parts.
 
 use crate::detector::{DECIDED_AFTER, Detector, FRAME, RATE as MODEL_RATE};
+use crate::memory::Memory;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -19,6 +20,8 @@ enum Work {
     Samples(Vec<f32>),
     /// The microphone stopped, so what comes next does not follow what came before.
     Restart(u32),
+    /// Write out what the memory holds.
+    Save,
 }
 
 pub struct Gate {
@@ -37,7 +40,7 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub fn new(mut detector: Detector) -> Self {
+    pub fn new(mut detector: Detector, mut memory: Option<Memory>) -> Self {
         let (work, jobs) = channel();
         let (done, decided) = channel();
         std::thread::spawn(move || {
@@ -49,9 +52,20 @@ impl Gate {
                         run = r;
                         down = Downsampler::new();
                         detector.restart();
+                        if let Some(memory) = &mut memory {
+                            memory.forget();
+                        }
                     }
+                    Work::Save => match &memory {
+                        Some(memory) => memory.save(),
+                        None => println!("nothing to save, --keep was not given"),
+                    },
                     Work::Samples(s) => {
-                        detector.push(&down.push(&s)).expect("YAMNet failed");
+                        let samples = down.push(&s);
+                        if let Some(memory) = &mut memory {
+                            memory.add(&samples);
+                        }
+                        detector.push(&samples).expect("YAMNet failed");
                         for note in detector.take_notes() {
                             println!("{note}");
                         }
@@ -85,6 +99,12 @@ impl Gate {
         self.run += 1;
         self.work
             .send(Work::Restart(self.run))
+            .expect("the detector thread ended");
+    }
+
+    pub fn save(&self) {
+        self.work
+            .send(Work::Save)
             .expect("the detector thread ended");
     }
 
@@ -209,7 +229,7 @@ mod tests {
     fn gaps_when_the_clocks_differ_by(drift: f64) -> usize {
         // Quieter than anything the detector scores.
         const SOUND: f32 = 0.0001;
-        let mut gate = Gate::new(Detector::new(Default::default()).unwrap());
+        let mut gate = Gate::new(Detector::new(Default::default()).unwrap(), None);
         // The marks set here stand, not the detector's.
         gate.run = 1;
         gate.marks = (0..30_000).map(|frame| frame % 1000 >= 900).collect();
