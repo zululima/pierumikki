@@ -17,6 +17,11 @@ pub const DECIDED_AFTER: usize = WINDOW + HOP;
 const FART: usize = 55;
 /// Classes a chair microphone hears that YAMNet can confuse with a fart: speech, squeak, creak.
 const RIVALS: [usize; 3] = [0, 355, 480];
+/// Cough and throat clearing. The end of a cough can score as a clear fart with no cough in it, so
+/// one keeps new sounds out for a window's length after it.
+const COUGHS: [usize; 2] = [42, 43];
+const COUGH_SCORE: f32 = 0.2;
+const COUGH_HOPS: usize = WINDOW / HOP;
 /// Exact zeros between two sounds, 0.5 to 100 ms of them, are a radio link or a driver dropping
 /// out, never a room. Talk chopped up like that scores as a fart. A longer silence is a microphone
 /// that mutes itself between sounds.
@@ -69,6 +74,7 @@ pub struct Detector {
     tail: Option<Tail>,
     zeros_in_a_row: usize,
     since_dropout: usize,
+    hops_since_cough: usize,
     was_fart: bool,
     notes: Vec<String>,
     pub last_scores: Vec<f32>,
@@ -93,6 +99,7 @@ impl Detector {
             tail: None,
             zeros_in_a_row: 0,
             since_dropout: WINDOW,
+            hops_since_cough: COUGH_HOPS + 1,
             was_fart: false,
             notes: Vec::new(),
             last_scores: Vec::new(),
@@ -108,6 +115,7 @@ impl Detector {
         self.tail = None;
         self.zeros_in_a_row = 0;
         self.since_dropout = WINDOW;
+        self.hops_since_cough = COUGH_HOPS + 1;
         self.was_fart = false;
     }
 
@@ -126,11 +134,12 @@ impl Detector {
             if self.until_hop == 0 {
                 self.until_hop = HOP;
                 let is_fart = self.is_fart()?;
+                self.watch_for_coughs();
                 if is_fart && !self.was_fart {
                     self.note_scores();
                 }
                 self.was_fart = is_fart;
-                if is_fart && self.since_dropout >= WINDOW {
+                if is_fart && self.since_dropout >= WINDOW && !self.coughed_lately() {
                     self.mark_loudest_sound();
                 } else if self.is_a_rival() {
                     self.tail = None;
@@ -187,6 +196,19 @@ impl Detector {
         self.zeros_in_a_row = 0;
     }
 
+    fn watch_for_coughs(&mut self) {
+        let score = |i: usize| self.last_scores.get(i).copied().unwrap_or(0.0);
+        self.hops_since_cough = if COUGHS.iter().any(|&i| score(i) >= COUGH_SCORE) {
+            0
+        } else {
+            self.hops_since_cough.saturating_add(1)
+        };
+    }
+
+    fn coughed_lately(&self) -> bool {
+        self.hops_since_cough <= COUGH_HOPS
+    }
+
     fn note_scores(&mut self) {
         let level = 20.0 * rms(self.window.make_contiguous()).log10();
         let score = |i: usize| self.last_scores[i];
@@ -196,6 +218,8 @@ impl Detector {
             .unwrap_or_default();
         let verdict = if self.since_dropout < WINDOW {
             "skipped, the sound drops out"
+        } else if self.coughed_lately() {
+            "skipped, a cough"
         } else {
             "sounds like a fart"
         };
@@ -302,6 +326,23 @@ mod tests {
         assert!(!after_a_gap_of(1));
         assert!(after_a_gap_of(RATE / 200));
         assert!(!after_a_gap_of(RATE / 2));
+    }
+
+    #[test]
+    fn a_cough_keeps_sounds_out_for_a_window_after_it() {
+        let mut detector = Detector::new(Tuning::default()).unwrap();
+        assert!(!detector.coughed_lately());
+        for class in COUGHS {
+            detector.last_scores = vec![0.0; 521];
+            detector.last_scores[class] = COUGH_SCORE;
+            detector.watch_for_coughs();
+            assert!(detector.coughed_lately());
+            detector.last_scores.clear();
+            (0..COUGH_HOPS).for_each(|_| detector.watch_for_coughs());
+            assert!(detector.coughed_lately());
+            detector.watch_for_coughs();
+            assert!(!detector.coughed_lately());
+        }
     }
 
     /// How many frames are marked when a sound of these (level, frames) follows a scored window.
