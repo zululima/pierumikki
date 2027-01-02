@@ -1,4 +1,4 @@
-![pierumikki: lets only the farts from your chair microphone into a Signal call](src/assets/banner.png)
+![pierumikki's log in a terminal: a sound scored 0.99 as a fart, then the way to the call opened twice](src/assets/screenshot.png)
 
 A service for Linux that listens to a wireless microphone on your chair and plays only the farts into your call, beside your voice and 1.4 seconds late. Google's YAMNet picks them out on your own computer, and the microphone is on only while a program, such as Signal, records the mix.
 
